@@ -18,9 +18,10 @@ NOTE: No model weights are downloaded or loaded into memory in this file.
 import os
 import json
 import math
+import time
 from collections import Counter
 
-from pinecone import Pinecone
+from pinecone import Pinecone, ServerlessSpec
 from huggingface_hub import InferenceClient
 from groq import Groq
 
@@ -32,7 +33,53 @@ METADATA_DIR = os.path.abspath(
 # ── Pinecone ───────────────────────────────────────────────────────────────
 pc = Pinecone(api_key=os.getenv("PINECONE_API_KEY"))
 INDEX_NAME = os.getenv("PINECONE_INDEX_NAME", os.getenv("PINECONE_INDEX", "research-papers"))
-index = pc.Index(INDEX_NAME)
+INDEX_DIMENSION = int(os.getenv("PINECONE_INDEX_DIMENSION", "768"))
+
+
+def _ensure_index():
+    existing = [idx["name"] for idx in pc.list_indexes()]
+
+    if INDEX_NAME in existing:
+        try:
+            desc = pc.describe_index(INDEX_NAME)
+            dimension = getattr(desc, "dimension", None)
+            if isinstance(desc, dict):
+                dimension = desc.get("dimension", dimension)
+
+            if dimension and int(dimension) != INDEX_DIMENSION:
+                print(f"[WARN] Rebuilding Pinecone index '{INDEX_NAME}' from {dimension} to {INDEX_DIMENSION} dimensions")
+                pc.delete_index(INDEX_NAME)
+                while INDEX_NAME in [idx["name"] for idx in pc.list_indexes()]:
+                    time.sleep(2)
+        except Exception as exc:
+            print(f"[WARN] Could not inspect Pinecone index '{INDEX_NAME}': {exc}")
+
+    if INDEX_NAME not in [idx["name"] for idx in pc.list_indexes()]:
+        print(f"[INFO] Creating Pinecone index '{INDEX_NAME}' with dimension {INDEX_DIMENSION}")
+        pc.create_index(
+            name=INDEX_NAME,
+            dimension=INDEX_DIMENSION,
+            metric="cosine",
+            spec=ServerlessSpec(cloud="aws", region="us-east-1"),
+        )
+
+        while True:
+            try:
+                desc = pc.describe_index(INDEX_NAME)
+                ready = False
+                if hasattr(desc, "status"):
+                    status = desc.status
+                    if isinstance(status, dict):
+                        ready = status.get("ready", False)
+                if ready:
+                    break
+            except Exception:
+                pass
+
+    return pc.Index(INDEX_NAME)
+
+
+index = _ensure_index()
 
 
 # ── HuggingFace Inference API client (embeddings only) ─────────────────────

@@ -212,11 +212,15 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
    SIDEBAR CONTROLLER
    ══════════════════════════════════════════════════════════ */
 class SidebarController {
-  constructor(onSelectPaper) {
+  constructor(onSelectPaper, onResearchComplete) {
     this.onSelectPaper = onSelectPaper;
+    this.onResearchComplete = onResearchComplete;
     this.selectedId = null;
     this.searchQuery = '';
     this.currentCollection = 'all';
+    this.researchLoaderTimer = null;
+    this.researchAbortController = null;
+    this.researchRunning = false;
 
     this.recentList = qs('#recentPapersList');
     this.favoritesList = qs('#favoritesPapersList');
@@ -225,6 +229,16 @@ class SidebarController {
     this.collapseBtn = qs('#sidebarCollapseBtn');
     this.sidebar = qs('#sidebar');
     this.navItems = qsa('#collectionsList .nav-item');
+    this.researchBtn = qs('#researchTopicBtn');
+    this.researchPopover = qs('#researchPopover');
+    this.researchBackdrop = qs('#researchPopoverBackdrop');
+    this.researchCloseBtn = qs('#closeResearchPopoverBtn');
+    this.researchForm = qs('#researchPromptForm');
+    this.researchInput = qs('#researchTopicInput');
+    this.researchLoader = qs('#researchLoader');
+    this.researchCancelBtn = qs('#researchCancelBtn');
+    this.researchResult = qs('#researchResult');
+    this.researchEnterBtn = qs('#researchEnterBtn');
 
     this._bindEvents();
     this.render();
@@ -249,6 +263,35 @@ class SidebarController {
       });
     });
 
+    if (this.researchBtn && this.researchPopover) {
+      this.researchBtn.addEventListener('click', () => this._openResearchPopover());
+    }
+
+    if (this.researchBackdrop) {
+      this.researchBackdrop.addEventListener('click', () => this._closeResearchPopover());
+    }
+
+    if (this.researchCloseBtn) {
+      this.researchCloseBtn.addEventListener('click', () => this._closeResearchPopover());
+    }
+
+    if (this.researchForm) {
+      this.researchForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        this._submitResearchTopic();
+      });
+    }
+
+    if (this.researchCancelBtn) {
+      this.researchCancelBtn.addEventListener('click', () => this._cancelResearchTopic(false));
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        this._closeResearchPopover();
+      }
+    });
+
     qs('#uploadPdfBtn').addEventListener('click', () => {
       const fileInput = document.getElementById('pdfFileInput');
       if (fileInput) fileInput.click();
@@ -256,6 +299,162 @@ class SidebarController {
 
     qs('#createCollectionBtn').addEventListener('click', () => showToast('Collection created'));
     qs('#settingsBtn').addEventListener('click', () => showToast('Settings panel coming soon'));
+  }
+
+  _openResearchPopover() {
+    if (!this.researchPopover) return;
+
+    const triggerRect = this.researchBtn?.getBoundingClientRect();
+    const panel = this.researchPopover.querySelector('.research-popover-panel');
+
+    if (triggerRect && panel) {
+      const desiredLeft = triggerRect.right + 18;
+      const maxLeft = Math.max(16, window.innerWidth - 430);
+      panel.style.left = `${Math.min(desiredLeft, maxLeft)}px`;
+      panel.style.top = `${Math.max(18, triggerRect.top - 6)}px`;
+    }
+
+    this.researchPopover.classList.add('open');
+    this.researchPopover.setAttribute('aria-hidden', 'false');
+    if (this.researchBtn) this.researchBtn.setAttribute('aria-expanded', 'true');
+
+    this._resetResearchUI();
+
+    if (this.researchInput) {
+      requestAnimationFrame(() => this.researchInput.focus());
+    }
+  }
+
+  _closeResearchPopover() {
+    if (!this.researchPopover) return;
+
+    if (this.researchRunning) {
+      this._cancelResearchTopic(true);
+      return;
+    }
+
+    this.researchPopover.classList.remove('open');
+    this.researchPopover.setAttribute('aria-hidden', 'true');
+    if (this.researchBtn) this.researchBtn.setAttribute('aria-expanded', 'false');
+
+    this._resetResearchUI();
+  }
+
+  _resetResearchUI() {
+    if (this.researchLoaderTimer) {
+      clearTimeout(this.researchLoaderTimer);
+      this.researchLoaderTimer = null;
+    }
+
+    this.researchRunning = false;
+    this.researchAbortController = null;
+
+    if (this.researchLoader) this.researchLoader.hidden = true;
+    if (this.researchResult) this.researchResult.hidden = true;
+    if (this.researchResult) this.researchResult.innerHTML = '';
+    if (this.researchEnterBtn) this.researchEnterBtn.disabled = false;
+    if (this.researchInput) this.researchInput.disabled = false;
+    if (this.researchCancelBtn) this.researchCancelBtn.hidden = true;
+  }
+
+  async _submitResearchTopic() {
+    const topic = this.researchInput?.value.trim();
+    if (!topic || !this.researchLoader || !this.researchResult || !this.researchEnterBtn || !this.researchInput || this.researchRunning) {
+      return;
+    }
+
+    let completed = false;
+    this.researchRunning = true;
+    this.researchAbortController = new AbortController();
+    this.researchLoader.hidden = false;
+    this.researchResult.hidden = true;
+    this.researchResult.innerHTML = '';
+    this.researchEnterBtn.disabled = true;
+    this.researchInput.disabled = true;
+    if (this.researchCancelBtn) this.researchCancelBtn.hidden = false;
+
+    try {
+      const response = await fetch('/app3/api/research/collect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: this.researchAbortController.signal,
+        body: JSON.stringify({
+          topic,
+          max_results: 10,
+        }),
+      });
+
+      let payload = {};
+      try {
+        payload = await response.json();
+      } catch (_) {
+        payload = {};
+      }
+
+      if (!response.ok) {
+        throw new Error(payload.error || 'Failed to collect related papers');
+      }
+
+      this.researchInput.value = '';
+      if (typeof this.onResearchComplete === 'function') {
+        await this.onResearchComplete(payload);
+      }
+      if (payload.warning) {
+        showToast(payload.warning);
+      } else {
+        showToast(`Library updated with ${payload.counts?.collected || 0} papers for ${topic}`);
+      }
+      completed = true;
+      this._closeResearchPopover();
+    } catch (error) {
+      if (error.name === 'AbortError') {
+        this.researchResult.hidden = false;
+        this.researchResult.innerHTML = `
+          <div class="research-result-title">Research cancelled</div>
+          <div class="research-result-copy">The collection and embedding job was stopped before completion.</div>
+        `;
+        showToast('Research cancelled');
+        return;
+      }
+
+      this.researchResult.hidden = false;
+      this.researchResult.innerHTML = `
+        <div class="research-result-title">Unable to load related papers</div>
+        <div class="research-result-copy">${this._escapeHtml(error.message || 'The research pipeline could not complete. Please try again.')}</div>
+      `;
+    } finally {
+      this.researchRunning = false;
+      this.researchLoader.hidden = true;
+      this.researchEnterBtn.disabled = false;
+      this.researchInput.disabled = false;
+      if (this.researchCancelBtn) this.researchCancelBtn.hidden = true;
+      this.researchLoaderTimer = null;
+
+      if (!completed) {
+        this.researchAbortController = null;
+      }
+    }
+  }
+
+  _cancelResearchTopic(fromClose = false) {
+    if (this.researchAbortController) {
+      this.researchAbortController.abort();
+      this.researchAbortController = null;
+    }
+
+    this.researchRunning = false;
+    this.researchLoader.hidden = true;
+    this.researchEnterBtn.disabled = false;
+    this.researchInput.disabled = false;
+    if (this.researchCancelBtn) this.researchCancelBtn.hidden = true;
+
+    if (fromClose) {
+      this.researchResult.hidden = true;
+      this.researchResult.innerHTML = '';
+      this.researchPopover.classList.remove('open');
+      this.researchPopover.setAttribute('aria-hidden', 'true');
+      if (this.researchBtn) this.researchBtn.setAttribute('aria-expanded', 'false');
+    }
   }
 
   _filter(papers) {
@@ -271,6 +470,14 @@ class SidebarController {
       );
     }
     return filtered;
+  }
+
+  _escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
   }
 
   _makeCard(paper) {
@@ -867,7 +1074,10 @@ class AclyonApp {
       showToast("Error loading paper library metadata");
     }
 
-    this.sidebar = new SidebarController((paper) => this._onPaperSelected(paper));
+    this.sidebar = new SidebarController(
+      (paper) => this._onPaperSelected(paper),
+      () => this._reloadLibrary()
+    );
 
     // Bind file upload input change handler
     const fileInput = document.getElementById('pdfFileInput');
@@ -907,6 +1117,29 @@ class AclyonApp {
     if (PAPERS.length > 0) {
       this.sidebar.setSelected(PAPERS[0].id);
       this._onPaperSelected(PAPERS[0]);
+    }
+  }
+
+  async _reloadLibrary() {
+    try {
+      const response = await fetch('/app3/api/papers');
+      const data = await response.json();
+      PAPERS.length = 0;
+      PAPERS.push(...data);
+
+      if (this.sidebar) {
+        this.sidebar.render();
+      }
+
+      if (this.sidebar && this.sidebar.selectedId) {
+        const stillSelected = PAPERS.find(paper => paper.id === this.sidebar.selectedId);
+        if (stillSelected) {
+          this._onPaperSelected(stillSelected);
+        }
+      }
+    } catch (error) {
+      console.error('Failed to refresh paper library', error);
+      showToast('Research completed, but the library could not refresh');
     }
   }
 

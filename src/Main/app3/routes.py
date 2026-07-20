@@ -1,8 +1,10 @@
-import os
+
+import os
 import sys
 import sqlite3
 import json
 import traceback
+import asyncio
 from pathlib import Path
 from fastapi import APIRouter, Body, Form, Request, status, UploadFile, File
 from fastapi.responses import FileResponse, RedirectResponse, JSONResponse, StreamingResponse
@@ -20,7 +22,8 @@ if PIPELINE_DIR not in sys.path:
 DB_PATH = os.getenv("SQLITE_DB_PATH", str(Path(__file__).resolve().parents[3] / "database.db"))
 PDF_DIR = Path(__file__).resolve().parents[3] / "data" / "pdfs"
 UPLOAD_DIR = Path(__file__).resolve().parents[3] / "data" / "uploads"
-METADATA_PATH = Path(__file__).resolve().parents[3] / "data" / "metadata" / "VLM_papers.json"
+METADATA_DIR = Path(__file__).resolve().parents[3] / "data" / "metadata"
+METADATA_PATH = METADATA_DIR / "VLM_papers.json"
 
 # Ensure upload directory exists
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -64,6 +67,76 @@ def ensure_app3_tables():
 ensure_app3_tables()
 
 
+def _paper_collection(paper: dict) -> str:
+    source = str(paper.get("source", "")).lower()
+    fields = paper.get("fields_of_study", []) or []
+    title = str(paper.get("title", ""))
+    title_lower = title.lower()
+    field_text = " ".join(str(field).lower() for field in fields)
+
+    if source == "uploaded":
+        return "uploaded"
+    if "nlp" in field_text or "language" in field_text or "transformer" in title_lower:
+        return "nlp"
+    if "vision" in field_text or "image" in field_text or "vision" in title_lower:
+        return "cv"
+    return "ml"
+
+
+def _load_metadata_papers():
+    papers = []
+    seen_ids = set()
+
+    if not METADATA_DIR.exists():
+        return papers
+
+    metadata_files = sorted(
+        [path for path in METADATA_DIR.glob("*.json") if path.is_file()],
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+
+    for path in metadata_files:
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                payload = json.load(handle)
+        except Exception as exc:
+            print(f"Error reading metadata file {path}: {exc}")
+            continue
+
+        if isinstance(payload, dict):
+            payload = payload.get("papers", [])
+
+        if not isinstance(payload, list):
+            continue
+
+        for paper in payload:
+            if not isinstance(paper, dict):
+                continue
+
+            paper_id = paper.get("paper_id") or paper.get("id")
+            if not paper_id or paper_id in seen_ids:
+                continue
+
+            seen_ids.add(paper_id)
+            papers.append({
+                "id": paper_id,
+                "title": paper.get("title", "Untitled"),
+                "authors": ", ".join(paper.get("authors", [])) if isinstance(paper.get("authors"), list) else paper.get("authors", ""),
+                "year": paper.get("year", 2026),
+                "venue": paper.get("venue", "Research"),
+                "abstract": paper.get("abstract", ""),
+                "collection": _paper_collection(paper),
+                "favorite": False,
+                "uploaded": paper.get("source") == "uploaded",
+                "readingProgress": 0.0,
+                "pages": 15,
+                "readTime": 25,
+            })
+
+    return papers
+
+
 @router.get("/")
 def home(request: Request):
     if not _is_authenticated(request):
@@ -92,30 +165,7 @@ def get_js():
 
 @router.get("/api/papers")
 def get_papers():
-    papers = []
-
-    # 1. Load predefined papers
-    if METADATA_PATH.exists():
-        try:
-            with open(METADATA_PATH, "r", encoding="utf-8") as f:
-                predefined = json.load(f)
-                for p in predefined:
-                    papers.append({
-                        "id": p.get("paper_id"),
-                        "title": p.get("title", "Untitled"),
-                        "authors": ", ".join(p.get("authors", [])) if isinstance(p.get("authors"), list) else p.get("authors", ""),
-                        "year": p.get("year", 2026),
-                        "venue": p.get("venue", "arXiv"),
-                        "abstract": p.get("abstract", ""),
-                        "collection": "nlp" if "nlp" in p.get("fields_of_study", []) or "NLP" in p.get("title", "") else "ml",
-                        "favorite": False,
-                        "uploaded": False,
-                        "readingProgress": 0.0,
-                        "pages": 15,
-                        "readTime": 25
-                    })
-        except Exception as e:
-            print(f"Error reading metadata: {e}")
+    papers = _load_metadata_papers()
 
     # 2. Load uploaded papers
     conn = get_db_connection()
@@ -223,6 +273,34 @@ def serve_pdf(paper_id: str):
         return JSONResponse(status_code=404, content={"error": "PDF file not found"})
 
 
+@router.post("/api/research/collect")
+async def collect_research_topics(request: Request, payload: dict = Body(...)):
+    if not _is_authenticated(request):
+        return JSONResponse(status_code=401, content={"error": "Not authenticated"})
+
+    topic = (payload.get("topic") or payload.get("question") or "").strip()
+    if not topic:
+        return JSONResponse(status_code=400, content={"error": "A research topic is required"})
+
+    raw_max_results = payload.get("max_results", 10)
+    try:
+        max_results = int(raw_max_results)
+    except (TypeError, ValueError):
+        max_results = 10
+    max_results = max(1, min(max_results, 25))
+
+    try:
+        from .collect_and_embeddings import run_research_pipeline
+
+        result = await asyncio.to_thread(run_research_pipeline, topic, max_results)
+        return JSONResponse(content=result)
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(status_code=500, content={"error": f"Research pipeline error: {str(e)}"})
+
+
 def _full_question(payload: dict) -> str:
     question = payload.get("question", "").strip()
     paper_title = payload.get("paper_title", "")
@@ -284,8 +362,10 @@ async def chat_stream(request: Request, payload: dict = Body(...)):
     if pipeline is None:
         return JSONResponse(status_code=503, content={"error": f"Pipeline agent not available: {pipeline_error or 'unknown error'}"})
 
-    import execute as _execute_module
-    import connections as _connections
+    import importlib
+
+    _execute_module = importlib.import_module("execute")
+    _connections = importlib.import_module("connections")
 
     def _stream_tokens():
         try:

@@ -57,6 +57,21 @@
             </div>
         </div>
 
+        <div class="sidebar-quick-launch">
+            <button class="research-launch-btn" id="researchTopicBtn" type="button" aria-haspopup="dialog" aria-expanded="false">
+                <span class="research-launch-icon" aria-hidden="true">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                        <path d="M2 12.5h12" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+                        <path d="M4 11V7.5M7 11V5.5M10 11V3.5M13 11V6.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+                    </svg>
+                </span>
+                <span class="research-launch-copy">
+                    <span class="research-launch-title">Find related papers</span>
+                    <span class="research-launch-subtitle">Open the topic prompt</span>
+                </span>
+            </button>
+        </div>
+
         <!-- Scrollable nav body -->
         <div class="sidebar-body" id="sidebarBody">
 
@@ -413,6 +428,43 @@
             </div>
             <div id="citationModalBody" style="padding: 24px; overflow-y: auto; flex: 1; font-size: 14px; line-height: 1.5; background: #0f172a;">
                 Loading report...
+            </div>
+        </div>
+    </div>
+
+    <div class="research-popover" id="researchPopover" aria-hidden="true">
+        <div class="research-popover-backdrop" id="researchPopoverBackdrop"></div>
+        <div class="research-popover-panel" role="dialog" aria-modal="true" aria-labelledby="researchPopoverTitle">
+            <div class="research-popover-header">
+                <div>
+                    <div class="research-popover-kicker">Topic search</div>
+                    <h3 id="researchPopoverTitle">Write down the topic you want to research</h3>
+                </div>
+                <button class="research-popover-close" id="closeResearchPopoverBtn" type="button" aria-label="Close research prompt">&times;</button>
+            </div>
+
+            <p class="research-popover-copy">Write down the topic you want to research to find related papers, then press Enter.</p>
+
+            <form class="research-form" id="researchPromptForm">
+                <label class="sr-only" for="researchTopicInput">Research topic</label>
+                <textarea id="researchTopicInput" class="research-topic-input" rows="4" placeholder="Example: multimodal retrieval for medical imaging"></textarea>
+                <button class="research-submit-btn" id="researchEnterBtn" type="submit">
+                    <span>Enter</span>
+                </button>
+            </form>
+
+            <div class="research-loader" id="researchLoader" hidden>
+                <div class="research-spinner" aria-hidden="true"></div>
+                <div>
+                    <div class="research-loader-title">Finding related papers</div>
+                    <div class="research-loader-subtitle">Loading the topic matcher and preparing results...</div>
+                </div>
+                <button class="research-cancel-btn" id="researchCancelBtn" type="button">Cancel</button>
+            </div>
+
+            <div class="research-result" id="researchResult" hidden>
+                <div class="research-result-title">Topic captured</div>
+                <div class="research-result-copy">The frontend prompt is ready. Connect this panel to your paper search flow to return related papers for the topic above.</div>
             </div>
         </div>
     </div>
