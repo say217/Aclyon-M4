@@ -2,15 +2,15 @@
 connections.py — Research Agent Backend
 ========================================
 Features:
-  • Hybrid search: dense (BGE embeddings via HF Inference API) + sparse (BM25 keyword)
-  • Reranking via HF Inference API embeddings + cosine similarity
-    (no local cross-encoder weights — keeps deployment lightweight for Render)
+  • Hybrid search: dense (Pinecone Inference embeddings) + sparse (BM25 keyword)
+  • Reranking via Pinecone Inference API embeddings + cosine similarity
+    (no local model weights — keeps deployment lightweight for Render)
   • Full paper catalog loaded at startup so the LLM always knows
     exactly which papers exist (title, authors, year, url, index)
   • Answer generation via Groq (fast LPU inference, OpenAI-compatible API)
 
 NOTE: No model weights are downloaded or loaded into memory in this file.
-      Embeddings go through the HuggingFace Inference API, and answer
+      Embeddings go through Pinecone's Inference API, and answer
       generation goes through Groq's API — both hosted remotely, keeping
       RAM/disk usage low for deployment on small instances (e.g. Render).
 """
@@ -22,7 +22,6 @@ import time
 from collections import Counter
 
 from pinecone import Pinecone, ServerlessSpec
-from huggingface_hub import InferenceClient
 from groq import Groq
 
 # ── Paths ──────────────────────────────────────────────────────────────────
@@ -32,8 +31,19 @@ METADATA_DIR = os.path.abspath(
 
 # ── Pinecone ───────────────────────────────────────────────────────────────
 pc = Pinecone(api_key=os.getenv("PINECONE_API_KEY"))
-INDEX_NAME = os.getenv("PINECONE_INDEX_NAME", os.getenv("PINECONE_INDEX", "research-papers"))
-INDEX_DIMENSION = int(os.getenv("PINECONE_INDEX_DIMENSION", "768"))
+INDEX_NAME = os.getenv("PINECONE_INDEX_NAME", os.getenv("PINECONE_INDEX", "research-db"))
+EMBEDDING_MODEL = os.getenv("PINECONE_EMBED_MODEL", "multilingual-e5-large")
+INDEX_DIMENSION = int(os.getenv("PINECONE_INDEX_DIMENSION", "1024"))
+EMBED_BATCH_SIZE = 32
+
+
+def _is_index_ready(desc) -> bool:
+    status = desc.get("status") if isinstance(desc, dict) else getattr(desc, "status", None)
+    if status is None:
+        return False
+    if isinstance(status, dict):
+        return bool(status.get("ready", False))
+    return bool(getattr(status, "ready", False))
 
 
 def _ensure_index():
@@ -42,15 +52,18 @@ def _ensure_index():
     if INDEX_NAME in existing:
         try:
             desc = pc.describe_index(INDEX_NAME)
-            dimension = getattr(desc, "dimension", None)
-            if isinstance(desc, dict):
-                dimension = desc.get("dimension", dimension)
+            dimension = desc.get("dimension") if isinstance(desc, dict) else getattr(desc, "dimension", None)
 
             if dimension and int(dimension) != INDEX_DIMENSION:
                 print(f"[WARN] Rebuilding Pinecone index '{INDEX_NAME}' from {dimension} to {INDEX_DIMENSION} dimensions")
                 pc.delete_index(INDEX_NAME)
+                deadline = time.time() + 120
                 while INDEX_NAME in [idx["name"] for idx in pc.list_indexes()]:
+                    if time.time() > deadline:
+                        raise TimeoutError(f"Timed out waiting for Pinecone index '{INDEX_NAME}' to delete")
                     time.sleep(2)
+        except TimeoutError:
+            raise
         except Exception as exc:
             print(f"[WARN] Could not inspect Pinecone index '{INDEX_NAME}': {exc}")
 
@@ -63,18 +76,18 @@ def _ensure_index():
             spec=ServerlessSpec(cloud="aws", region="us-east-1"),
         )
 
-        while True:
-            try:
-                desc = pc.describe_index(INDEX_NAME)
-                ready = False
-                if hasattr(desc, "status"):
-                    status = desc.status
-                    if isinstance(status, dict):
-                        ready = status.get("ready", False)
-                if ready:
-                    break
-            except Exception:
-                pass
+    deadline = time.time() + 180
+    while True:
+        try:
+            desc = pc.describe_index(INDEX_NAME)
+            if _is_index_ready(desc):
+                print(f"[INFO] Pinecone index '{INDEX_NAME}' is ready")
+                break
+        except Exception as exc:
+            print(f"[WARN] Waiting for Pinecone index '{INDEX_NAME}': {exc}")
+        if time.time() > deadline:
+            raise TimeoutError(f"Timed out waiting for Pinecone index '{INDEX_NAME}' to become ready")
+        time.sleep(2)
 
     return pc.Index(INDEX_NAME)
 
@@ -82,15 +95,13 @@ def _ensure_index():
 index = _ensure_index()
 
 
-# ── HuggingFace Inference API client (embeddings only) ─────────────────────
-print("[INFO] Connecting to HuggingFace Inference API (embeddings) …")
-hf_client = InferenceClient(token=os.getenv("HF_TOKEN"))
-EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "BAAI/bge-base-en-v1.5")
+# ── Pinecone Inference API (embeddings) ────────────────────────────────────
+print(f"[INFO] Using Pinecone Inference API embeddings ({EMBEDDING_MODEL}) on index '{INDEX_NAME}' …")
 
 # ── Groq client (answer generation) ─────────────────────────────────────────
 print("[INFO] Connecting to Groq API (generation) …")
 groq_client = Groq(api_key=os.getenv("GROQ_API_KEY"))
-GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
 
 # ── Load full paper catalog from every JSON in data/metadata/ ─────────────
@@ -131,11 +142,23 @@ PAPER_CATALOG: list[dict] = _load_catalog()
 
 # ── Embedding helper ───────────────────────────────────────────────────────
 
-def _embed(texts):
+def _embed(texts, input_type: str = "query") -> list[list[float]]:
     single = isinstance(texts, str)
-    inputs = [texts] if single else texts
-    result = hf_client.feature_extraction(inputs, model=EMBEDDING_MODEL)
-    vectors = [list(map(float, vec)) for vec in result]
+    inputs = [texts] if single else list(texts)
+    if not inputs:
+        return []
+
+    vectors: list[list[float]] = []
+    for start in range(0, len(inputs), EMBED_BATCH_SIZE):
+        batch = inputs[start:start + EMBED_BATCH_SIZE]
+        response = pc.inference.embed(
+            model=EMBEDDING_MODEL,
+            inputs=batch,
+            parameters={"input_type": input_type, "truncate": "END"},
+        )
+        for item in response.data:
+            values = item.values if hasattr(item, "values") else item["values"]
+            vectors.append([float(v) for v in values])
     return vectors
 
 
@@ -204,7 +227,7 @@ def _bm25_scores(
 # ── Hybrid retrieval ───────────────────────────────────────────────────────
 
 def retrieve(query: str, top_k: int = 30) -> list[dict]:
-    query_vec = _embed(f"query: {query}")[0]
+    query_vec = _embed(query, input_type="query")[0]
 
     pinecone_results = index.query(
         vector=query_vec,
@@ -257,11 +280,11 @@ def rerank_documents(query: str, documents: list[dict], top_k: int = 6) -> list[
         return []
 
     try:
-        query_vec = _embed(query)[0]
+        query_vec = _embed(query, input_type="query")[0]
         doc_texts = [doc.get("text", "") for doc in documents]
-        doc_vecs = _embed(doc_texts)
+        doc_vecs = _embed(doc_texts, input_type="passage")
     except Exception as e:
-        print(f"[WARN] Reranking via HF Inference API failed, skipping rerank: {e}")
+        print(f"[WARN] Reranking via Pinecone Inference API failed, skipping rerank: {e}")
         return documents[:top_k]
 
     scored = [
@@ -360,7 +383,7 @@ def generate_answer(question: str, documents: list[dict]) -> str:
             {"role": "system", "content": system_prompt},
             {"role": "user",   "content": user_prompt},
         ],
-        max_completion_tokens=900,
+        max_completion_tokens=2048,
         temperature=0.1,
     )
     return response.choices[0].message.content
@@ -386,7 +409,7 @@ def generate_answer_stream(question: str, documents: list[dict]):
             {"role": "system", "content": system_prompt},
             {"role": "user",   "content": user_prompt},
         ],
-        max_completion_tokens=900,
+        max_completion_tokens=2048,
         temperature=0.1,
         stream=True,
     )

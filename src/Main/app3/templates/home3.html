@@ -9,11 +9,13 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;450;500;600;700&display=swap"
         rel="stylesheet" />
-    <link rel="stylesheet" href="/app3/css/styles.css" />
+    <link rel="stylesheet" href="/app3/css/style.css?v=7" />
     <!-- KaTeX for math rendering -->
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
     <script src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js"></script>
+    <!-- PDF.js for reliable zoom, hand panning, and theme control -->
+    <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js" defer></script>
 </head>
 
 <body>
@@ -37,12 +39,6 @@
                 </div>
                 <span class="logo-text">Aclyon</span>
             </div>
-            <button class="icon-btn sidebar-collapse-btn" id="sidebarCollapseBtn" aria-label="Collapse sidebar">
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                    <path d="M10 3L5 8L10 13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
-                        stroke-linejoin="round" />
-                </svg>
-            </button>
         </div>
 
         <!-- Search -->
@@ -195,6 +191,12 @@
         <!-- PDF Toolbar -->
         <div class="viewer-toolbar" id="viewerToolbar">
             <div class="toolbar-meta">
+                <button class="icon-btn sidebar-collapse-btn" id="sidebarCollapseBtn" aria-label="Collapse sidebar" title="Collapse sidebar" aria-expanded="true">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                        <path d="M10 3L5 8L10 13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"
+                            stroke-linejoin="round" />
+                    </svg>
+                </button>
                 <div class="toolbar-paper-info" id="toolbarPaperInfo">
                     <span class="toolbar-title" id="toolbarTitle">No paper selected</span>
                     <span class="toolbar-authors" id="toolbarAuthors">—</span>
@@ -202,15 +204,15 @@
             </div>
             <div class="toolbar-controls">
                 <div class="zoom-controls">
-                    <button class="icon-btn" id="zoomOutBtn" aria-label="Zoom out">
+                    <button class="icon-btn" id="zoomOutBtn" aria-label="Zoom out" title="Zoom out">
                         <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
                             <circle cx="6" cy="6" r="4.5" stroke="currentColor" stroke-width="1.3" />
                             <path d="M4 6h4M9.5 9.5L12.5 12.5" stroke="currentColor" stroke-width="1.3"
                                 stroke-linecap="round" />
                         </svg>
                     </button>
-                    <span class="zoom-level" id="zoomLevel">100%</span>
-                    <button class="icon-btn" id="zoomInBtn" aria-label="Zoom in">
+                    <button class="zoom-level" id="zoomLevel" type="button" title="Reset zoom to 100%">100%</button>
+                    <button class="icon-btn" id="zoomInBtn" aria-label="Zoom in" title="Zoom in">
                         <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
                             <circle cx="6" cy="6" r="4.5" stroke="currentColor" stroke-width="1.3" />
                             <path d="M4 6h4M6 4v4M9.5 9.5L12.5 12.5" stroke="currentColor" stroke-width="1.3"
@@ -218,14 +220,26 @@
                         </svg>
                     </button>
                 </div>
+                <button class="icon-btn" id="handToolBtn" aria-label="Hand tool (drag to move paper)" title="Hand tool (drag to move paper)" aria-pressed="false">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
+                        <path d="M18 11V6a2 2 0 00-4 0v4M14 10V4a2 2 0 00-4 0v6M10 10.5V6a2 2 0 00-4 0v8l-1.6-1.6a1.8 1.8 0 00-2.55 2.55l4.4 4.8A5 5 0 009.94 21H14a6 6 0 006-6v-5a2 2 0 00-2-2v3"
+                            stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                </button>
                 <div class="toolbar-divider"></div>
-                <button class="icon-btn" id="searchPaperBtn" aria-label="Search in paper">
+                <button class="icon-btn" id="pdfThemeToggleBtn" aria-label="Toggle PDF dark mode" title="Toggle PDF dark mode" aria-pressed="false">
+                    <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+                        <path d="M11.8 8.9A5.2 5.2 0 015.1 2.2a5.2 5.2 0 106.7 6.7z" stroke="currentColor" stroke-width="1.3"
+                            stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                </button>
+                <button class="icon-btn" id="searchPaperBtn" aria-label="Search in paper" title="Search in paper">
                     <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
                         <circle cx="6" cy="6" r="4.5" stroke="currentColor" stroke-width="1.3" />
                         <path d="M9.5 9.5L12.5 12.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
                     </svg>
                 </button>
-                <button class="icon-btn" id="bookmarkBtn" aria-label="Bookmark">
+                <button class="icon-btn" id="bookmarkBtn" aria-label="Save to Favorites" title="Save to Favorites" aria-pressed="false">
                     <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
                         <path d="M3 2h8v11L7 9.5 3 13V2z" stroke="currentColor" stroke-width="1.3"
                             stroke-linecap="round" stroke-linejoin="round" />
@@ -246,30 +260,33 @@
 
             <!-- Empty State -->
             <div class="viewer-empty" id="viewerEmpty">
-                <div class="empty-illustration">
-                    <svg width="64" height="80" viewBox="0 0 64 80" fill="none" xmlns="http://www.w3.org/2000/svg">
-                        <rect x="6" y="1" width="52" height="70" rx="5" fill="#1A2235" stroke="#2A3550"
-                            stroke-width="1.5" />
-                        <rect x="6" y="1" width="52" height="70" rx="5" fill="url(#docGrad)" stroke="#2A3550"
-                            stroke-width="1.5" />
-                        <path d="M16 22h32M16 30h32M16 38h24M16 46h28M16 54h20" stroke="#2A3550" stroke-width="1.5"
-                            stroke-linecap="round" />
-                        <rect x="16" y="14" width="10" height="2" rx="1" fill="#3B82F6" opacity="0.5" />
-                        <defs>
-                            <linearGradient id="docGrad" x1="6" y1="1" x2="58" y2="71" gradientUnits="userSpaceOnUse">
-                                <stop stop-color="#141E33" />
-                                <stop offset="1" stop-color="#0F1827" />
-                            </linearGradient>
-                        </defs>
-                    </svg>
+                <div class="empty-card">
+                    <div class="empty-illustration">
+                        <svg width="56" height="68" viewBox="0 0 56 68" fill="none" xmlns="http://www.w3.org/2000/svg">
+                            <rect x="4" y="2" width="48" height="64" rx="8" fill="#141414" stroke="rgba(255,255,255,0.1)"
+                                stroke-width="1.3" />
+                            <rect x="13" y="14" width="14" height="3" rx="1.5" fill="#3B82F6" opacity="0.85" />
+                            <path d="M13 25h30M13 33h30M13 41h22M13 49h26" stroke="rgba(255,255,255,0.16)" stroke-width="1.6"
+                                stroke-linecap="round" />
+                        </svg>
+                    </div>
+                    <p class="empty-title">Select a paper to begin reading</p>
+                    <p class="empty-sub">Choose from your library or upload a PDF to begin reading</p>
                 </div>
-                <p class="empty-title">Select a paper to begin reading</p>
-                <p class="empty-sub">Choose from your library or upload a PDF to get started</p>
             </div>
 
             <!-- Active PDF Container (hidden until paper selected) -->
-            <div class="pdf-container" id="pdfContainer" style="display:none; width:100%; height:100%;">
-                <iframe id="pdfIframe" src="" style="width:100%; height:100%; min-height:80vh; border:none; border-radius:var(--r-lg);"></iframe>
+            <div class="pdf-container" id="pdfContainer" style="display:none;">
+                <div class="pdf-frame" id="pdfFrame">
+                    <div class="pdf-loading" id="pdfLoading" aria-hidden="true">
+                        <div class="pdf-loading-spinner"></div>
+                        <span>Rendering paper…</span>
+                    </div>
+                    <div class="pdf-canvas-scroll" id="pdfScroll">
+                        <div class="pdf-pages" id="pdfPages"></div>
+                    </div>
+                    <iframe id="pdfIframe" src="" title="PDF document viewer" style="display:none;"></iframe>
+                </div>
             </div>
 
         </div><!-- /viewer-area -->
@@ -317,7 +334,6 @@
                         <span>Online</span>
                     </div>
                 </div>
-                <button id="citationCheckerBtn" style="position: absolute; right: 16px; top: 16px; background-color: white; color: #1e293b; border: 1px solid #cbd5e1; padding: 4px 12px; border-radius: 4px; font-weight: 500; cursor: pointer; font-size: 12px;">Checker</button>
             </div>
             <div class="copilot-desc">Analyze, compare and understand research papers.</div>
         </div>
@@ -419,19 +435,6 @@
 
     </aside><!-- /copilot-panel -->
 
-    <!-- Citation Checker Modal -->
-    <div id="citationModal" style="display: none; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.9); z-index: 9999; align-items: center; justify-content: center; backdrop-filter: blur(8px);">
-        <div style="background: #0f172a; color: #f8fafc; border: 1px solid #1e293b; border-radius: 8px; width: 90%; max-width: 800px; max-height: 85vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.75);">
-            <div style="display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; border-bottom: 1px solid #1e293b; background: #020617;">
-                <h3 style="margin: 0; font-size: 16px; font-weight: 600;">Citation Checker Report</h3>
-                <button id="closeCitationModalBtn" style="background: transparent; border: none; color: #94a3b8; cursor: pointer; font-size: 20px;">&times;</button>
-            </div>
-            <div id="citationModalBody" style="padding: 24px; overflow-y: auto; flex: 1; font-size: 14px; line-height: 1.5; background: #0f172a;">
-                Loading report...
-            </div>
-        </div>
-    </div>
-
     <div class="research-popover" id="researchPopover" aria-hidden="true">
         <div class="research-popover-backdrop" id="researchPopoverBackdrop"></div>
         <div class="research-popover-panel" role="dialog" aria-modal="true" aria-labelledby="researchPopoverTitle">
@@ -448,9 +451,7 @@
             <form class="research-form" id="researchPromptForm">
                 <label class="sr-only" for="researchTopicInput">Research topic</label>
                 <textarea id="researchTopicInput" class="research-topic-input" rows="4" placeholder="Example: multimodal retrieval for medical imaging"></textarea>
-                <button class="research-submit-btn" id="researchEnterBtn" type="submit">
-                    <span>Enter</span>
-                </button>
+                <button class="research-submit-btn" id="researchEnterBtn" type="submit"><span>Enter</span></button>
             </form>
 
             <div class="research-loader" id="researchLoader" hidden>
@@ -462,15 +463,12 @@
                 <button class="research-cancel-btn" id="researchCancelBtn" type="button">Cancel</button>
             </div>
 
-            <div class="research-result" id="researchResult" hidden>
-                <div class="research-result-title">Topic captured</div>
-                <div class="research-result-copy">The frontend prompt is ready. Connect this panel to your paper search flow to return related papers for the topic above.</div>
-            </div>
+            <div class="research-result" id="researchResult" hidden aria-live="polite"></div>
         </div>
     </div>
 
     <input type="file" id="pdfFileInput" accept=".pdf" style="display:none;" />
-    <script src="/app3/app.js?v=3" defer></script>
+    <script src="/app3/app.js?v=9" defer></script>
 </body>
 
 </html>

@@ -233,6 +233,8 @@ a {
 }
 
 .sidebar-quick-launch {
+    position: relative;
+    z-index: 20;
     padding: 10px 12px 6px;
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
@@ -313,31 +315,36 @@ a {
 .research-popover {
     position: fixed;
     inset: 0;
-    z-index: 11000;
+    z-index: 1200;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
     opacity: 0;
     pointer-events: none;
-    transition: opacity var(--t-base);
+    visibility: hidden;
+    transition: opacity var(--t-base), visibility var(--t-base);
 }
 
 .research-popover.open {
     opacity: 1;
     pointer-events: auto;
+    visibility: visible;
 }
 
 .research-popover-backdrop {
-    position: absolute;
+    position: fixed;
     inset: 0;
-    background: transparent;
-    backdrop-filter: none;
-    pointer-events: none;
+    background: rgba(0, 0, 0, 0.58);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
 }
 
 .research-popover-panel {
-    position: absolute;
-    top: 82px;
-    left: calc(var(--sidebar-width) + 14px);
-    width: min(420px, calc(100vw - var(--sidebar-width) - 28px));
-    max-height: calc(100vh - 112px);
+    position: relative;
+    z-index: 1;
+    width: min(440px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
     overflow: auto;
     background: linear-gradient(180deg, rgba(23, 23, 23, 0.98), rgba(16, 16, 16, 0.98));
     border: 1px solid rgba(255, 255, 255, 0.09);
@@ -346,6 +353,7 @@ a {
     padding: 18px;
     transform: translateY(10px) scale(0.985);
     transition: transform var(--t-base), opacity var(--t-base);
+    pointer-events: auto;
 }
 
 .research-popover.open .research-popover-panel {
@@ -465,6 +473,12 @@ a {
     background: rgba(255, 255, 255, 0.03);
 }
 
+.research-loader[hidden],
+.research-result[hidden],
+.research-cancel-btn[hidden] {
+    display: none;
+}
+
 .research-loader {
     display: flex;
     align-items: center;
@@ -538,6 +552,41 @@ a {
     color: var(--text-primary);
     line-height: 1.45;
     margin-bottom: 6px;
+}
+
+.research-paper-title a {
+    color: inherit;
+}
+
+.research-paper-title a:hover {
+    color: #93c5fd;
+    text-decoration: underline;
+}
+
+.research-warning {
+    margin-top: 10px;
+    color: #fbbf24;
+}
+
+@media (max-width: 700px) {
+    .research-popover {
+        position: fixed;
+        inset: 0;
+        z-index: 1200;
+        display: grid;
+        place-items: center;
+        padding: 16px;
+    }
+
+    .research-popover-panel {
+        width: calc(100vw - 32px);
+        max-height: calc(100vh - 32px);
+        transform: translateY(10px) scale(0.985);
+    }
+
+    .research-popover.open .research-popover-panel {
+        transform: translateY(0) scale(1);
+    }
 }
 
 .research-paper-meta {
@@ -827,8 +876,23 @@ a {
 }
 
 .toolbar-meta {
+    display: flex;
+    align-items: center;
+    gap: 10px;
     flex: 1;
     min-width: 0;
+}
+
+.sidebar-collapse-btn {
+    flex-shrink: 0;
+}
+
+.sidebar-collapse-btn svg {
+    transition: transform var(--t-base);
+}
+
+.sidebar-collapse-btn.is-collapsed svg {
+    transform: rotate(180deg);
 }
 
 .toolbar-paper-info {
@@ -876,10 +940,20 @@ a {
     font-size: 11.5px;
     color: var(--text-secondary);
     font-weight: 500;
-    min-width: 36px;
+    min-width: 40px;
     text-align: center;
-    padding: 0 2px;
+    padding: 2px 4px;
+    border-radius: var(--r-sm);
+    background: transparent;
+    border: none;
+    cursor: pointer;
     user-select: none;
+    transition: background var(--t-fast), color var(--t-fast);
+}
+
+.zoom-level:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
 }
 
 .toolbar-divider {
@@ -892,12 +966,17 @@ a {
 /* ── Viewer Area ────────────────────────────────────────── */
 .viewer-area {
     flex: 1;
-    overflow: auto;
+    overflow: hidden;
     display: flex;
-    align-items: flex-start;
+    align-items: stretch;
     justify-content: center;
-    padding: 32px 24px;
-    background: var(--bg-base);
+    padding: 16px;
+    background:
+        radial-gradient(circle at 50% 0%, rgba(59, 130, 246, 0.05), transparent 52%),
+        linear-gradient(rgba(255, 255, 255, 0.018) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.018) 1px, transparent 1px),
+        var(--bg-base);
+    background-size: 100% 100%, 28px 28px, 28px 28px, 100% 100%;
 }
 
 /* Empty State */
@@ -908,20 +987,33 @@ a {
     justify-content: center;
     height: 100%;
     width: 100%;
-    gap: 16px;
     min-height: 320px;
 }
 
+.empty-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 36px 40px;
+    border-radius: var(--r-xl);
+    background: linear-gradient(180deg, rgba(24, 24, 24, 0.85), rgba(14, 14, 14, 0.9));
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+}
+
 .empty-illustration {
-    opacity: 0.5;
+    opacity: 0.92;
     margin-bottom: 4px;
+    filter: drop-shadow(0 8px 22px rgba(0, 0, 0, 0.45));
 }
 
 .empty-title {
     font-size: 14.5px;
     font-weight: 500;
-    color: var(--text-secondary);
+    color: var(--text-primary);
     text-align: center;
+    letter-spacing: -0.1px;
 }
 
 .empty-sub {
@@ -935,8 +1027,161 @@ a {
 /* PDF Container */
 .pdf-container {
     width: 100%;
-    max-width: 780px;
-    min-height: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.pdf-frame {
+    position: relative;
+    flex: 1;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    border-radius: var(--r-xl);
+    overflow: hidden;
+    background: #121212;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow:
+        0 24px 64px rgba(0, 0, 0, 0.72),
+        0 0 0 1px rgba(255, 255, 255, 0.025) inset;
+    transition: box-shadow var(--t-base), border-color var(--t-base);
+}
+
+.pdf-frame::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border-radius: inherit;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+.pdf-canvas-scroll {
+    width: 100%;
+    height: 100%;
+    overflow: auto;
+    padding: 24px 20px;
+    background: #141414;
+    transition: opacity var(--t-base);
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+.pdf-canvas-scroll::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+}
+
+.pdf-canvas-scroll::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.pdf-canvas-scroll::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+}
+
+.pdf-canvas-scroll::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.24);
+}
+
+.pdf-canvas-scroll.hand-mode {
+    cursor: grab;
+    user-select: none;
+}
+
+.pdf-canvas-scroll.hand-mode.is-dragging {
+    cursor: grabbing;
+}
+
+.pdf-pages {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 18px;
+    width: max-content;
+    min-width: 100%;
+    margin: 0 auto;
+}
+
+.pdf-page-slot {
+    position: relative;
+    background: #ffffff;
+    border-radius: 6px;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+    overflow: hidden;
+    flex-shrink: 0;
+    transition: filter var(--t-base);
+}
+
+.pdf-page-slot canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+/* Optional dark reading mode — white theme is default */
+.pdf-frame.dark-mode .pdf-page-slot,
+.pdf-frame.dark-mode #pdfIframe {
+    filter: invert(0.91) hue-rotate(180deg) contrast(0.92) brightness(0.96);
+}
+
+#pdfIframe {
+    width: 100%;
+    height: 100%;
+    border: none;
+    display: block;
+    background: #ffffff;
+    transition: filter var(--t-base), opacity var(--t-base);
+}
+
+.pdf-frame.is-loading .pdf-canvas-scroll,
+.pdf-frame.is-loading #pdfIframe {
+    opacity: 0;
+}
+
+.pdf-loading {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    background: #111111;
+    color: var(--text-muted);
+    font-size: 12px;
+    letter-spacing: 0.1px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--t-fast);
+    z-index: 2;
+}
+
+.pdf-frame.is-loading .pdf-loading {
+    opacity: 1;
+}
+
+.pdf-loading-spinner {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, 0.12);
+    border-top-color: var(--accent);
+    animation: spin 0.8s linear infinite;
+}
+
+#pdfThemeToggleBtn.active,
+#handToolBtn.active,
+#bookmarkBtn.active {
+    color: var(--accent);
+    background: var(--accent-dim);
+}
+
+#bookmarkBtn.active svg path {
+    fill: currentColor;
 }
 
 .pdf-page-mock {
@@ -1326,13 +1571,168 @@ a {
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: var(--r-md);
     padding: 12px 14px;
-    margin-top: 8px;
+    margin: 10px 0;
     font-family: var(--font-mono);
     font-size: 11.5px;
     color: #93C5FD;
     line-height: 1.65;
     overflow-x: auto;
     white-space: pre;
+}
+
+/* ── Markdown Wrapper (.agent-answer) ───────────────────── */
+.agent-answer {
+    font-size: 13px;
+    color: var(--text-secondary);
+    line-height: 1.68;
+    word-wrap: break-word;
+    overflow-wrap: anywhere;
+}
+
+.agent-answer > :first-child {
+    margin-top: 0;
+}
+
+.agent-answer > :last-child {
+    margin-bottom: 0;
+}
+
+.agent-answer h1,
+.agent-answer h2,
+.agent-answer h3,
+.agent-answer h4,
+.agent-answer h5,
+.agent-answer h6 {
+    color: var(--text-primary);
+    font-weight: 600;
+    line-height: 1.35;
+    margin: 16px 0 8px;
+}
+
+.agent-answer h1 { font-size: 16px; }
+.agent-answer h2 { font-size: 15px; }
+.agent-answer h3 { font-size: 14px; }
+.agent-answer h4,
+.agent-answer h5,
+.agent-answer h6 { font-size: 13px; color: var(--text-secondary); }
+
+.agent-answer p {
+    margin: 0 0 10px;
+}
+
+.agent-answer strong {
+    color: var(--text-primary);
+    font-weight: 600;
+}
+
+.agent-answer em {
+    font-style: italic;
+}
+
+.agent-answer a {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+.agent-answer a:hover {
+    opacity: 0.85;
+}
+
+.agent-answer code {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 4px;
+    padding: 1px 5px;
+    color: #93C5FD;
+}
+
+.agent-answer pre.code-block code {
+    background: transparent;
+    border: none;
+    padding: 0;
+    font-size: inherit;
+    color: inherit;
+}
+
+.agent-answer .md-list {
+    margin: 6px 0 12px;
+    padding-left: 20px;
+}
+
+.agent-answer ul.md-list {
+    list-style-type: disc;
+}
+
+.agent-answer ol.md-list {
+    list-style-type: decimal;
+}
+
+.agent-answer .md-list li {
+    margin-bottom: 5px;
+    line-height: 1.62;
+}
+
+.agent-answer .md-hr {
+    border: none;
+    border-top: 1px solid var(--border-strong);
+    margin: 14px 0;
+}
+
+.agent-answer .md-blockquote {
+    border-left: 2px solid var(--accent);
+    background: rgba(255, 255, 255, 0.03);
+    padding: 8px 12px;
+    margin: 10px 0;
+    border-radius: 0 var(--r-md) var(--r-md) 0;
+    color: var(--text-muted);
+}
+
+.agent-answer .md-blockquote p:last-child {
+    margin-bottom: 0;
+}
+
+.agent-answer .md-table-wrap {
+    overflow-x: auto;
+    margin: 10px 0;
+}
+
+.agent-answer .md-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+}
+
+.agent-answer .md-table th,
+.agent-answer .md-table td {
+    border: 1px solid var(--border-strong);
+    padding: 6px 10px;
+    text-align: left;
+}
+
+.agent-answer .md-table th {
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    font-weight: 600;
+}
+
+.agent-answer .md-cite {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent);
+    background: var(--accent-dim);
+    border-radius: 4px;
+    padding: 0 4px;
+    line-height: 1.5;
+    vertical-align: baseline;
+}
+
+.agent-answer .md-math-block {
+    overflow-x: auto;
+    margin: 10px 0;
 }
 
 /* ── Thinking Indicator ─────────────────────────────────── */

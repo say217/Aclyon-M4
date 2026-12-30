@@ -19,14 +19,17 @@ PIPELINE_DIR = str(Path(__file__).resolve().parents[3] / "Pipeline_src")
 if PIPELINE_DIR not in sys.path:
     sys.path.insert(0, PIPELINE_DIR)
 
-DB_PATH = os.getenv("SQLITE_DB_PATH", str(Path(__file__).resolve().parents[3] / "database.db"))
-PDF_DIR = Path(__file__).resolve().parents[3] / "data" / "pdfs"
-UPLOAD_DIR = Path(__file__).resolve().parents[3] / "data" / "uploads"
-METADATA_DIR = Path(__file__).resolve().parents[3] / "data" / "metadata"
+BASE_ROOT = Path(__file__).resolve().parents[3]
+DB_PATH = os.getenv("SQLITE_DB_PATH", str(BASE_ROOT / "database.db"))
+PDF_DIR = BASE_ROOT / "data" / "pdfs"
+UPLOAD_DIR = BASE_ROOT / "data" / "uploads"
+SAVED_DIR = BASE_ROOT / "data" / "saved"
+METADATA_DIR = BASE_ROOT / "data" / "metadata"
 METADATA_PATH = METADATA_DIR / "VLM_papers.json"
 
-# Ensure upload directory exists
+# Ensure upload and saved directories exist
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+SAVED_DIR.mkdir(parents=True, exist_ok=True)
 
 BYPASS_AUTH = os.getenv("BYPASS_AUTH", "false").lower() == "true"
 
@@ -59,6 +62,21 @@ def ensure_app3_tables():
             )
             """
         )
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS saved_papers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                paper_id TEXT NOT NULL UNIQUE,
+                title TEXT NOT NULL,
+                authors TEXT,
+                year INTEGER,
+                venue TEXT,
+                abstract TEXT,
+                collection TEXT,
+                local_pdf TEXT
+            )
+            """
+        )
         conn.commit()
     finally:
         conn.close()
@@ -67,18 +85,23 @@ def ensure_app3_tables():
 ensure_app3_tables()
 
 
+def _safe_pdf_stem(paper_id: str) -> str:
+    cleaned = "".join(ch for ch in str(paper_id) if ch.isalnum() or ch in ("-", "_", "."))
+    cleaned = cleaned.strip(".")
+    return cleaned or "paper"
+
+
 def _paper_collection(paper: dict) -> str:
-    source = str(paper.get("source", "")).lower()
-    fields = paper.get("fields_of_study", []) or []
-    title = str(paper.get("title", ""))
-    title_lower = title.lower()
-    field_text = " ".join(str(field).lower() for field in fields)
+    source = str(paper.get("source") or "").lower()
+    fields = paper.get("fields_of_study") or []
+    title_lower = str(paper.get("title") or "").lower()
+    field_text = " ".join(str(field).lower() for field in fields if field)
 
     if source == "uploaded":
         return "uploaded"
-    if "nlp" in field_text or "language" in field_text or "transformer" in title_lower:
+    if any(token in field_text for token in ("nlp", "language", "cs.cl")) or "transformer" in title_lower:
         return "nlp"
-    if "vision" in field_text or "image" in field_text or "vision" in title_lower:
+    if any(token in field_text for token in ("vision", "image", "cs.cv", "eess.iv")) or "vision" in title_lower:
         return "cv"
     return "ml"
 
@@ -114,21 +137,28 @@ def _load_metadata_papers():
             if not isinstance(paper, dict):
                 continue
 
-            paper_id = paper.get("paper_id") or paper.get("id")
+            raw_id = paper.get("paper_id") or paper.get("id")
+            paper_id = str(raw_id).strip() if raw_id is not None else ""
             if not paper_id or paper_id in seen_ids:
                 continue
+
+            raw_authors = paper.get("authors")
+            if isinstance(raw_authors, list):
+                authors = ", ".join(str(a) for a in raw_authors if a)
+            else:
+                authors = str(raw_authors or "")
 
             seen_ids.add(paper_id)
             papers.append({
                 "id": paper_id,
-                "title": paper.get("title", "Untitled"),
-                "authors": ", ".join(paper.get("authors", [])) if isinstance(paper.get("authors"), list) else paper.get("authors", ""),
-                "year": paper.get("year", 2026),
-                "venue": paper.get("venue", "Research"),
-                "abstract": paper.get("abstract", ""),
+                "title": str(paper.get("title") or "Untitled"),
+                "authors": authors,
+                "year": paper.get("year") or 2026,
+                "venue": str(paper.get("venue") or "Research"),
+                "abstract": str(paper.get("abstract") or ""),
                 "collection": _paper_collection(paper),
                 "favorite": False,
-                "uploaded": paper.get("source") == "uploaded",
+                "uploaded": str(paper.get("source") or "").lower() == "uploaded",
                 "readingProgress": 0.0,
                 "pages": 15,
                 "readTime": 25,
@@ -166,16 +196,19 @@ def get_js():
 @router.get("/api/papers")
 def get_papers():
     papers = _load_metadata_papers()
+    paper_by_id = {str(p["id"]): p for p in papers}
 
-    # 2. Load uploaded papers
+    # 2. Load uploaded papers and saved favorites
     conn = get_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("SELECT paper_id, title, authors, year, venue, abstract, local_pdf FROM uploaded_papers")
-        rows = cursor.fetchall()
-        for row in rows:
-            papers.append({
-                "id": row["paper_id"],
+        for row in cursor.fetchall():
+            pid = str(row["paper_id"])
+            if pid in paper_by_id:
+                continue
+            item = {
+                "id": pid,
                 "title": row["title"],
                 "authors": row["authors"] or "Local User",
                 "year": row["year"] or 2026,
@@ -187,11 +220,150 @@ def get_papers():
                 "readingProgress": 0.0,
                 "pages": 10,
                 "readTime": 15
-            })
+            }
+            papers.append(item)
+            paper_by_id[pid] = item
+
+        cursor.execute("SELECT paper_id, title, authors, year, venue, abstract, collection, local_pdf FROM saved_papers")
+        for row in cursor.fetchall():
+            pid = str(row["paper_id"])
+            if pid in paper_by_id:
+                paper_by_id[pid]["favorite"] = True
+            else:
+                item = {
+                    "id": pid,
+                    "title": row["title"],
+                    "authors": row["authors"] or "",
+                    "year": row["year"] or 2026,
+                    "venue": row["venue"] or "Saved",
+                    "abstract": row["abstract"] or "",
+                    "collection": row["collection"] or "ml",
+                    "favorite": True,
+                    "uploaded": False,
+                    "readingProgress": 0.0,
+                    "pages": 15,
+                    "readTime": 25,
+                }
+                papers.append(item)
+                paper_by_id[pid] = item
     finally:
         conn.close()
 
-    return papers
+    return JSONResponse(
+        content=papers,
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        },
+    )
+
+
+@router.post("/api/papers/save")
+async def save_paper(request: Request, payload: dict = Body(...)):
+    import shutil
+
+    paper_id = str(payload.get("paper_id") or payload.get("id") or "").strip()
+    if not paper_id:
+        return JSONResponse(status_code=400, content={"error": "paper_id is required"})
+
+    title = str(payload.get("title") or "Untitled").strip()
+    authors = payload.get("authors") or ""
+    if isinstance(authors, list):
+        authors = ", ".join(str(a) for a in authors if a)
+    authors = str(authors)
+    year = payload.get("year") or 2026
+    venue = str(payload.get("venue") or "Research")
+    abstract = str(payload.get("abstract") or "")
+    collection = str(payload.get("collection") or "ml")
+
+    SAVED_DIR.mkdir(parents=True, exist_ok=True)
+    safe_stem = _safe_pdf_stem(paper_id)
+    dest_path = SAVED_DIR / f"{safe_stem}.pdf"
+    local_pdf_rel = None
+    pdf_copied = False
+
+    # Locate source PDF: uploaded -> collected pdfs -> already saved
+    source_path = None
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT local_pdf FROM uploaded_papers WHERE paper_id = ?", (paper_id,))
+        row = cursor.fetchone()
+        if row and row["local_pdf"]:
+            candidate = BASE_ROOT / row["local_pdf"]
+            if candidate.exists():
+                source_path = candidate
+
+        if source_path is None:
+            candidate = PDF_DIR / f"{safe_stem}.pdf"
+            if candidate.exists():
+                source_path = candidate
+
+        if source_path is None and dest_path.exists():
+            source_path = dest_path
+
+        if source_path is not None:
+            if source_path.resolve() != dest_path.resolve():
+                shutil.copy2(source_path, dest_path)
+            local_pdf_rel = str(dest_path.relative_to(BASE_ROOT))
+            pdf_copied = True
+
+        cursor.execute(
+            """
+            INSERT OR REPLACE INTO saved_papers
+                (paper_id, title, authors, year, venue, abstract, collection, local_pdf)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (paper_id, title, authors, year, venue, abstract, collection, local_pdf_rel),
+        )
+        conn.commit()
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": f"Failed to save paper: {e}"})
+    finally:
+        conn.close()
+
+    return JSONResponse(content={
+        "saved": True,
+        "paper_id": paper_id,
+        "local_pdf": local_pdf_rel,
+        "pdf_copied": pdf_copied,
+    })
+
+
+@router.delete("/api/papers/save/{paper_id}")
+async def unsave_paper(paper_id: str):
+    paper_id = str(paper_id).strip()
+    if not paper_id:
+        return JSONResponse(status_code=400, content={"error": "paper_id is required"})
+
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT local_pdf FROM saved_papers WHERE paper_id = ?", (paper_id,))
+        row = cursor.fetchone()
+        cursor.execute("DELETE FROM saved_papers WHERE paper_id = ?", (paper_id,))
+        conn.commit()
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": f"Failed to remove saved paper: {e}"})
+    finally:
+        conn.close()
+
+    # Delete the copied PDF inside data/saved/ only
+    saved_path = None
+    if row and row["local_pdf"]:
+        saved_path = BASE_ROOT / row["local_pdf"]
+    else:
+        saved_path = SAVED_DIR / f"{_safe_pdf_stem(paper_id)}.pdf"
+
+    if saved_path and saved_path.exists():
+        try:
+            if saved_path.resolve().parent == SAVED_DIR.resolve():
+                saved_path.unlink()
+        except Exception as exc:
+            print(f"[WARN] Could not remove saved PDF {saved_path}: {exc}")
+
+    return JSONResponse(content={"saved": False, "paper_id": paper_id})
 
 
 @router.post("/api/upload")
@@ -259,13 +431,25 @@ def serve_pdf(paper_id: str):
         cursor = conn.cursor()
         cursor.execute("SELECT local_pdf FROM uploaded_papers WHERE paper_id = ?", (paper_id,))
         row = cursor.fetchone()
-        if row:
-            pdf_path = Path(__file__).resolve().parents[3] / row["local_pdf"]
+        if row and row["local_pdf"]:
+            pdf_path = BASE_ROOT / row["local_pdf"]
+
+        if not pdf_path or not pdf_path.exists():
+            cursor.execute("SELECT local_pdf FROM saved_papers WHERE paper_id = ?", (paper_id,))
+            row = cursor.fetchone()
+            if row and row["local_pdf"]:
+                pdf_path = BASE_ROOT / row["local_pdf"]
     finally:
         conn.close()
 
+    safe_stem = _safe_pdf_stem(paper_id)
     if not pdf_path or not pdf_path.exists():
-        pdf_path = PDF_DIR / f"{paper_id}.pdf"
+        candidate = SAVED_DIR / f"{safe_stem}.pdf"
+        if candidate.exists():
+            pdf_path = candidate
+
+    if not pdf_path or not pdf_path.exists():
+        pdf_path = PDF_DIR / f"{safe_stem}.pdf"
 
     if pdf_path.exists():
         return FileResponse(str(pdf_path), media_type="application/pdf")
@@ -395,38 +579,3 @@ async def chat_stream(request: Request, payload: dict = Body(...)):
         media_type="text/plain",
         headers={"Cache-Control": "no-cache, no-store, must-revalidate", "X-Accel-Buffering": "no"},
     )
-
-@router.post("/api/citation-check")
-async def citation_check(request: Request, payload: dict = Body(...)):
-    if not _is_authenticated(request):
-        return JSONResponse(status_code=401, content={"error": "Not authenticated"})
-
-    paper_id = payload.get("paper_id")
-    title = payload.get("paper_title")
-    abstract = payload.get("paper_abstract", "")
-    authors = payload.get("paper_authors", "")
-    year = payload.get("paper_year", "")
-
-    if not paper_id and not title:
-        return JSONResponse(status_code=400, content={"error": "paper_id or paper_title is required"})
-
-    text = f"Title: {title}\nAuthors: {authors}\nYear: {year}\nAbstract: {abstract}"
-
-    try:
-        from .citation_checker import check
-        report = check(text=text)
-        
-        # Format response to match frontend expectations
-        report["paper"] = {"title": title, "authors": authors, "year": year}
-        report["summary"] = {
-            "total": report.get("total", 0),
-            "verified": report.get("verified", 0),
-            "mismatch": report.get("mismatch", 0),
-            "not_found": report.get("not_found", 0),
-            "unverifiable": report.get("unverifiable", 0)
-        }
-        
-        return JSONResponse(content=report)
-    except Exception as e:
-        traceback.print_exc()
-        return JSONResponse(status_code=500, content={"error": str(e)})

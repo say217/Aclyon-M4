@@ -3,13 +3,17 @@
 Research Paper RAG Pipeline
 ----------------------------
 1. Collect papers (arXiv + Semantic Scholar) -> saved as PDFs in data/pdfs
-   and metadata in data/metadata (old local data is wiped first).
-2. Embed chunks with SentenceTransformer BGE embeddings and upsert into
-    Pinecone (old vectors in the index are wiped first, so each run starts
-    from a clean slate).
+   and metadata in data/metadata (old collected PDFs/metadata are wiped first).
+2. Embed PDF text chunks using Pinecone Inference API (no local BGE model or
+   HuggingFace dependency) and store them in the Pinecone index (default:
+   "research-db", clearing old vectors first so each run starts clean).
 
 Env vars required:
     PINECONE_API_KEY
+Optional env vars:
+    PINECONE_INDEX_NAME / PINECONE_INDEX  (default: research-db)
+    PINECONE_EMBED_MODEL                  (default: multilingual-e5-large)
+    PINECONE_INDEX_DIMENSION              (default: 1024)
 """
 
 import json
@@ -21,24 +25,31 @@ from pathlib import Path
 import arxiv
 import fitz  # PyMuPDF
 import requests
-from sentence_transformers import SentenceTransformer
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pinecone import Pinecone, ServerlessSpec
 from tqdm import tqdm
 
 # ---------------- Configuration ----------------
+BASE_DIR = Path(__file__).resolve().parents[3]
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv(BASE_DIR / ".env")
+except ImportError:
+    pass
+
 PINECONE_API_KEY = os.environ.get("PINECONE_API_KEY", "")
 
-BASE_DIR = Path(__file__).resolve().parents[3]
-MODEL_CACHE_DIR = BASE_DIR / ".model"
-
-INDEX_NAME = "research-papers"
-EMBED_MODEL = "BAAI/bge-base-en-v1.5"      # 768-dim embedding model used by retrieval
-EMBED_DIM = 768
+INDEX_NAME = os.environ.get(
+    "PINECONE_INDEX_NAME",
+    os.environ.get("PINECONE_INDEX", "research-db"),
+)
+EMBED_MODEL = os.environ.get("PINECONE_EMBED_MODEL", "multilingual-e5-large")
+EMBED_DIM = int(os.environ.get("PINECONE_INDEX_DIMENSION", "1024"))
 CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 200
 UPSERT_BATCH_SIZE = 100
-EMBED_BATCH_SIZE = 8           # texts per embedding batch
+EMBED_BATCH_SIZE = 32          # Pinecone multilingual-e5-large max batch size is 96
 
 DATA_DIR = BASE_DIR / "data"
 PDF_DIR = DATA_DIR / "pdfs"
@@ -80,29 +91,71 @@ def _is_fatal_embedding_error(error_message):
     )
 
 
-def _embed_batch_with_retry(model, batch):
+def _get_pinecone_config():
+    api_key = os.environ.get("PINECONE_API_KEY", PINECONE_API_KEY)
+    index_name = os.environ.get(
+        "PINECONE_INDEX_NAME",
+        os.environ.get("PINECONE_INDEX", INDEX_NAME),
+    )
+    embed_model = os.environ.get("PINECONE_EMBED_MODEL", EMBED_MODEL)
+    embed_dim = int(os.environ.get("PINECONE_INDEX_DIMENSION", str(EMBED_DIM)))
+    return api_key, index_name, embed_model, embed_dim
+
+
+def _get_pinecone_client() -> Pinecone:
+    api_key, _, _, _ = _get_pinecone_config()
+    if not api_key:
+        raise ValueError("PINECONE_API_KEY environment variable not found.")
+    return Pinecone(api_key=api_key)
+
+
+def _extract_embedding_values(item) -> list[float]:
+    values = item.values if hasattr(item, "values") else item["values"]
+    return [float(v) for v in values]
+
+
+def _embed_batch_with_retry(pc: Pinecone, batch: list[str], model: str, input_type: str = "passage") -> list[list[float]]:
     last_error = None
     for attempt in range(3):
         try:
-            embeddings = model.encode(batch, normalize_embeddings=True)
-            return embeddings.tolist()
+            response = pc.inference.embed(
+                model=model,
+                inputs=batch,
+                parameters={"input_type": input_type, "truncate": "END"},
+            )
+            return [_extract_embedding_values(item) for item in response.data]
         except Exception as exc:
             last_error = exc
-            message = str(exc)
-            if attempt < 2 and any(token in message.lower() for token in ["rate limit", "too many requests", "temporarily unavailable"]):
+            message = str(exc).lower()
+            if attempt < 2 and any(
+                token in message
+                for token in ["rate limit", "too many requests", "429", "503", "temporarily unavailable", "timeout"]
+            ):
                 time.sleep(2 * (attempt + 1))
                 continue
             raise
     raise last_error
 
 
-# ---------------- Step 0: wipe old local data ----------------
+# ---------------- Step 0: wipe old local collected data ----------------
+def _clear_directory(directory: Path):
+    if directory.exists():
+        for entry in directory.iterdir():
+            try:
+                if entry.is_dir():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+            except Exception as exc:
+                print(f"[WARNING] Could not remove {entry}: {exc}")
+    directory.mkdir(parents=True, exist_ok=True)
+
+
 def clean_data_folder():
-    if DATA_DIR.exists():
-        print("Cleaning old local data...")
-        shutil.rmtree(DATA_DIR)
-    PDF_DIR.mkdir(parents=True, exist_ok=True)
-    META_DIR.mkdir(parents=True, exist_ok=True)
+    print("Cleaning old local data...")
+    # Keep data/uploads intact so user-uploaded PDFs are not deleted.
+    _clear_directory(PDF_DIR)
+    _clear_directory(META_DIR)
     print("Data folder cleaned.\n")
 
 
@@ -240,38 +293,64 @@ def collect_all_papers(topic, max_results=30):
     }
 
 
-# ---------------- Step 3: Pinecone index, wiped before use ----------------
-def get_clean_index():
-    if not PINECONE_API_KEY:
-        raise ValueError("PINECONE_API_KEY environment variable not found.")
+# ---------------- Step 3: Pinecone index, cleared before use ----------------
+def _index_ready(pc: Pinecone, index_name: str) -> bool:
+    desc = pc.describe_index(index_name)
+    idx_status = desc.get("status") if isinstance(desc, dict) else getattr(desc, "status", None)
+    if isinstance(idx_status, dict):
+        return bool(idx_status.get("ready", False))
+    return bool(getattr(idx_status, "ready", False))
 
-    pc = Pinecone(api_key=PINECONE_API_KEY)
+
+def _index_dimension(pc: Pinecone, index_name: str):
+    desc = pc.describe_index(index_name)
+    dim = desc.get("dimension") if isinstance(desc, dict) else getattr(desc, "dimension", None)
+    return int(dim) if dim is not None else None
+
+
+def get_clean_index(pc: Pinecone = None):
+    if pc is None:
+        pc = _get_pinecone_client()
+
+    _, index_name, _, embed_dim = _get_pinecone_config()
     existing = [idx["name"] for idx in pc.list_indexes()]
 
-    if INDEX_NAME in existing:
-        print(f"Recreating index: {INDEX_NAME}")
-        pc.delete_index(INDEX_NAME)
-        while INDEX_NAME in [idx["name"] for idx in pc.list_indexes()]:
-            time.sleep(2)
+    if index_name in existing:
+        try:
+            current_dim = _index_dimension(pc, index_name)
+        except Exception as exc:
+            print(f"[WARNING] Could not inspect index '{index_name}': {exc}")
+            current_dim = None
 
-    print(f"Creating index: {INDEX_NAME}")
-    pc.create_index(
-        name=INDEX_NAME,
-        dimension=EMBED_DIM,
-        metric="cosine",
-        spec=ServerlessSpec(cloud="aws", region="us-east-1"),
-    )
-    while not pc.describe_index(INDEX_NAME).status["ready"]:
-        time.sleep(5)
-    print("Index created.")
+        if current_dim is not None and current_dim != embed_dim:
+            print(f"Rebuilding index '{index_name}' from {current_dim} to {embed_dim} dimensions...")
+            pc.delete_index(index_name)
+            while index_name in [idx["name"] for idx in pc.list_indexes()]:
+                time.sleep(2)
+            existing = [idx["name"] for idx in pc.list_indexes()]
 
-    index = pc.Index(INDEX_NAME)
+    if index_name not in existing:
+        print(f"Creating index: {index_name} (dim={embed_dim})")
+        pc.create_index(
+            name=index_name,
+            dimension=embed_dim,
+            metric="cosine",
+            spec=ServerlessSpec(cloud="aws", region="us-east-1"),
+        )
+        deadline = time.time() + 180
+        while not _index_ready(pc, index_name):
+            if time.time() > deadline:
+                raise TimeoutError(f"Timed out waiting for Pinecone index '{index_name}' to become ready")
+            time.sleep(3)
+        print("Index created.")
+
+    index = pc.Index(index_name)
 
     # Wipe old vectors so this run starts clean
     try:
         stats = index.describe_index_stats()
         if stats.get("total_vector_count", 0) > 0:
-            print("Clearing old vectors from index...")
+            print(f"Clearing old vectors from '{index_name}'...")
             index.delete(delete_all=True)
             print("Old vectors cleared.")
     except Exception as e:
@@ -311,11 +390,14 @@ def load_metadata(metadata_file=None):
         return json.load(f)
 
 
-# ---------------- Step 5: embed (BGE) + upsert (Pinecone) ----------------
+# ---------------- Step 5: embed (Pinecone Inference) + upsert (research-db) ----------------
 def embed_and_store(metadata_file=None):
-    model = SentenceTransformer(EMBED_MODEL, cache_folder=str(MODEL_CACHE_DIR))
-    index = get_clean_index()
+    _, index_name, embed_model, _ = _get_pinecone_config()
+    pc = _get_pinecone_client()
+    index = get_clean_index(pc)
     papers = load_metadata(metadata_file)
+
+    print(f"Embedding with Pinecone Inference model '{embed_model}' -> index '{index_name}'")
 
     vectors = []
     total_chunks = 0
@@ -345,7 +427,8 @@ def embed_and_store(metadata_file=None):
         embedded_papers += 1
 
         authors = paper.get("authors", [])
-        authors_str = ", ".join(authors) if isinstance(authors, list) else str(authors)
+        authors_str = ", ".join(str(a) for a in authors if a) if isinstance(authors, list) else str(authors or "")
+        paper_url = str(paper.get("paper_url") or paper.get("url") or "")
 
         for start in range(0, len(chunks), EMBED_BATCH_SIZE):
             if embedding_error:
@@ -353,13 +436,9 @@ def embed_and_store(metadata_file=None):
 
             batch = chunks[start:start + EMBED_BATCH_SIZE]
             try:
-                embeddings = _embed_batch_with_retry(model, batch)
+                embeddings = _embed_batch_with_retry(pc, batch, model=embed_model, input_type="passage")
             except Exception as e:
-                error_message = str(e)
-                if _is_fatal_embedding_error(error_message):
-                    embedding_error = f"Embedding failed: {error_message}"
-                else:
-                    embedding_error = f"Embedding failed: {error_message}"
+                embedding_error = f"Pinecone embedding failed: {e}"
                 print(f"[WARNING] {embedding_error}")
                 break
 
@@ -376,8 +455,9 @@ def embed_and_store(metadata_file=None):
                             "source": str(paper.get("source", "")),
                             "year": int(paper.get("year") or 0),
                             "authors": authors_str,
+                            "url": paper_url,
                             "chunk_id": chunk_id,
-                            "pdf_path": pdf_path,
+                            "pdf_path": str(pdf_path),
                             "text": chunk[:5000],
                         },
                     }
@@ -405,11 +485,15 @@ def embed_and_store(metadata_file=None):
 
     print("\n" + "=" * 40)
     print("Embedding Complete")
+    print(f"Index:        {index_name}")
+    print(f"Embed Model:  {embed_model}")
     print(f"Total Chunks: {total_chunks}")
     print("=" * 40)
 
     return {
         "metadata_file": str(Path(metadata_file)) if metadata_file else None,
+        "index_name": index_name,
+        "embed_model": embed_model,
         "embedded_papers": embedded_papers,
         "skipped_papers": skipped_papers,
         "total_chunks": total_chunks,
@@ -419,10 +503,23 @@ def embed_and_store(metadata_file=None):
 
 def run_research_pipeline(topic, max_results=30):
     collected = collect_all_papers(topic, max_results=max_results)
-    embedded = embed_and_store(collected["metadata_file"])
+
+    warning = None
+    try:
+        embedded = embed_and_store(collected["metadata_file"])
+        warning = embedded.get("warning")
+    except Exception as exc:
+        warning = f"Papers saved to data folder, but embedding failed: {exc}"
+        print(f"[WARNING] {warning}")
+        embedded = {
+            "embedded_papers": 0,
+            "skipped_papers": collected["total_count"],
+            "total_chunks": 0,
+            "warning": warning,
+        }
 
     preview_papers = [_paper_preview(p) for p in collected["papers"][:10]]
-    return {
+    result = {
         "topic": collected["topic"],
         "metadata_file": collected["metadata_file"],
         "counts": {
@@ -434,8 +531,15 @@ def run_research_pipeline(topic, max_results=30):
             "chunks": embedded["total_chunks"],
         },
         "papers": preview_papers,
-        "message": "Research topic processed successfully.",
+        "message": (
+            "Papers collected and saved, with an embedding warning."
+            if warning
+            else "Research topic processed successfully."
+        ),
     }
+    if warning:
+        result["warning"] = warning
+    return result
 
 
 # ---------------- Main ----------------
@@ -443,3 +547,5 @@ if __name__ == "__main__":
     topic = input("Enter research topic: ").strip()
     result = run_research_pipeline(topic, max_results=30)
     print(json.dumps(result["counts"], indent=2))
+
+    
