@@ -103,7 +103,6 @@ Linux / macOS:
 ```bash
 source venv/bin/activate
 ```
-
 ### Install Dependencies
 
 ```bash
